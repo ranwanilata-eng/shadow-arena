@@ -1,11 +1,178 @@
-const http=require('http'),fs=require('fs'),path=require('path'),{WebSocketServer,WebSocket}=require('ws'),crypto=require('crypto');
-const server=http.createServer((req,res)=>{if(req.url.split('?')[0]!=='/'){res.writeHead(404);return res.end('Not found')}res.setHeader('Content-Type','text/html');fs.createReadStream(path.join(__dirname,'public','index.html')).pipe(res)});
-const wss=new WebSocketServer({server,maxPayload:2048});const rooms=new Map();
-function send(ws,data){if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify(data))}
-function leave(ws){let r=rooms.get(ws.room);if(!r)return;let i=r.players.indexOf(ws);if(i>=0){r.players[i]=null;r.ready=false;for(let p of r.players)if(p)send(p,{type:'waiting'});}if(!r.players.some(Boolean))rooms.delete(ws.room);ws.room=null;}
-function state(r){return r.fighters.map(f=>({...f}))}
-function start(r){r.ready=true;r.fighters=[{hp:100,x:-2,action:'idle',until:0},{hp:100,x:2,action:'idle',until:0}];r.last=Date.now();r.ends=Date.now()+90000;for(let p of r.players)send(p,{type:'start',fighters:state(r)});}
-wss.on('connection',ws=>{ws.on('message',raw=>{let m;try{m=JSON.parse(raw)}catch{return}if(m.type==='join'){leave(ws);let code=String(m.code||'').toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,8);if(!code)code=crypto.randomBytes(3).toString('hex').toUpperCase();let r=rooms.get(code);if(!r){r={players:[null,null],fighters:[],ready:false};rooms.set(code,r)}let i=r.players.findIndex(p=>!p);if(i<0)return send(ws,{type:'error',message:'Room is full'});r.players[i]=ws;ws.room=code;ws.slot=i;ws.input={move:0,block:false};ws.cool=0;send(ws,{type:'joined',code,slot:i});if(r.players.every(Boolean))start(r);else send(ws,{type:'waiting'});return;}let r=rooms.get(ws.room);if(!r||!r.ready)return;let f=r.fighters[ws.slot];if(m.type==='input'){ws.input={move:Math.max(-1,Math.min(1,Number(m.move)||0)),block:!!m.block};ws.inputTime=Date.now();}if(m.type==='attack'){let now=Date.now(),kind=['punch','kick','special','dodge'].includes(m.kind)?m.kind:'punch';if(now<ws.cool)return;let delays={punch:380,kick:650,special:1400,dodge:700};ws.cool=now+delays[kind];f.action=kind;f.until=now+(kind==='special'?450:250);let other=r.fighters[1-ws.slot],range={punch:1.65,kick:2.05,special:4.8,dodge:0};if(kind!=='dodge'&&Math.abs(f.x-other.x)<=range[kind]&&other.action!=='dodge'){let dmg={punch:8,kick:13,special:20}[kind];if(other.action==='block')dmg=Math.ceil(dmg*.25);other.hp=Math.max(0,other.hp-dmg);for(let p of r.players)send(p,{type:'hit',slot:1-ws.slot,damage:dmg,kind});if(other.hp<=0)finish(r,ws.slot);} }});ws.on('close',()=>leave(ws));});
-function finish(r,winner){r.ready=false;for(let p of r.players)if(p)send(p,{type:'end',winner});}
-setInterval(()=>{let now=Date.now();for(let r of rooms.values()){if(!r.ready)continue;let dt=Math.min(.1,(now-r.last)/1000);r.last=now;for(let i=0;i<2;i++){let p=r.players[i],f=r.fighters[i];if(!p)continue;if(f.until<now)f.action='idle';let input=now-(p.inputTime||0)<500?p.input:{move:0,block:false};if(f.action==='idle'){f.x=Math.max(-5,Math.min(5,f.x+input.move*2.6*dt));f.action=input.block?'block':'idle';}else if(f.action==='block'&&!input.block)f.action='idle';}if(Math.abs(r.fighters[0].x-r.fighters[1].x)<.75){let mid=(r.fighters[0].x+r.fighters[1].x)/2;r.fighters[0].x=mid-.38;r.fighters[1].x=mid+.38;}if(now>=r.ends){finish(r,r.fighters[0].hp===r.fighters[1].hp?-1:r.fighters[0].hp>r.fighters[1].hp?0:1);continue;}for(let p of r.players)if(p)send(p,{type:'state',fighters:state(r),time:Math.ceil((r.ends-now)/1000)});}},50);
-server.listen(process.env.PORT||3000,'0.0.0.0',()=>console.log('Arena running on port '+(process.env.PORT||3000)));
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const { Server } = require("socket.io");
+
+const server = http.createServer((req, res) => {
+  if (req.url === "/") {
+    const file = path.join(__dirname, "public", "index.html");
+    fs.createReadStream(file).pipe(res);
+  } else {
+    res.writeHead(404);
+    res.end("Not found");
+  }
+});
+
+const io = new Server(server);
+const rooms = new Map();
+
+function makeCode() {
+  return Math.random().toString(36).substring(2, 8).toUpperCase();
+}
+
+function sendState(room) {
+  io.to(room.code).emit("state", {
+    status: room.players.length === 2 ? "fighting" : "waiting",
+    players: room.players.map(p => ({
+      id: p.id,
+      slot: p.slot,
+      x: p.x,
+      hp: p.hp,
+      attacking: p.attacking
+    })),
+    winner: room.winner
+  });
+}
+
+function createRoom(socket) {
+  let code = makeCode();
+  while (rooms.has(code)) code = makeCode();
+
+  const room = {
+    code,
+    players: [],
+    winner: null
+  };
+
+  rooms.set(code, room);
+  joinPlayer(socket, room);
+}
+
+function joinPlayer(socket, room) {
+  if (room.players.length >= 2) {
+    socket.emit("errorMessage", "Room is full!");
+    return;
+  }
+
+  const player = {
+    id: socket.id,
+    slot: room.players.length,
+    x: room.players.length === 0 ? -2 : 2,
+    hp: 100,
+    attacking: false,
+    block: false,
+    move: 0,
+    cooldown: 0
+  };
+
+  room.players.push(player);
+  socket.join(room.code);
+  socket.data.room = room.code;
+
+  socket.emit("joined", {
+    code: room.code,
+    slot: player.slot
+  });
+
+  if (room.players.length === 1) {
+    socket.emit("notice", "Waiting for opponent...");
+  } else {
+    io.to(room.code).emit("notice", "FIGHT!");
+  }
+
+  sendState(room);
+}
+
+io.on("connection", socket => {
+  socket.on("createRoom", () => {
+    createRoom(socket);
+  });
+
+  socket.on("joinRoom", code => {
+    const room = rooms.get(String(code || "").toUpperCase().trim());
+
+    if (!room) {
+      socket.emit("errorMessage", "Room not found!");
+      return;
+    }
+
+    joinPlayer(socket, room);
+  });
+
+  socket.on("input", data => {
+    const room = rooms.get(socket.data.room);
+    if (!room || room.players.length !== 2 || room.winner) return;
+
+    const p = room.players.find(x => x.id === socket.id);
+    if (!p) return;
+
+    p.move = Math.max(-1, Math.min(1, Number(data.move) || 0));
+    p.block = !!data.block;
+
+    if (data.attack && Date.now() > p.cooldown) {
+      const damage = {
+        punch: 8,
+        kick: 13,
+        special: 20
+      }[data.attack];
+
+      if (damage) {
+        p.cooldown = Date.now() + 500;
+        p.attacking = true;
+
+        const enemy = room.players.find(x => x.id !== socket.id);
+
+        if (Math.abs(p.x - enemy.x) < 2.5 && !enemy.block) {
+          enemy.hp = Math.max(0, enemy.hp - damage);
+        } else if (Math.abs(p.x - enemy.x) < 2.5 && enemy.block) {
+          enemy.hp = Math.max(0, enemy.hp - Math.ceil(damage * 0.25));
+        }
+
+        if (enemy.hp <= 0) room.winner = socket.id;
+
+        setTimeout(() => {
+          p.attacking = false;
+        }, 300);
+      }
+    }
+
+    sendState(room);
+  });
+
+  socket.on("disconnect", () => {
+    const code = socket.data.room;
+    const room = rooms.get(code);
+    if (!room) return;
+
+    room.players = room.players.filter(p => p.id !== socket.id);
+
+    if (room.players.length === 0) {
+      rooms.delete(code);
+    } else {
+      io.to(code).emit("notice", "Opponent disconnected");
+      sendState(room);
+    }
+  });
+});
+
+setInterval(() => {
+  for (const room of rooms.values()) {
+    if (room.players.length !== 2 || room.winner) continue;
+
+    for (const p of room.players) {
+      p.x = Math.max(-5, Math.min(5, p.x + p.move * 0.12));
+    }
+
+    if (Math.abs(room.players[0].x - room.players[1].x) < 0.8) {
+      room.players[0].x -= 0.04;
+      room.players[1].x += 0.04;
+    }
+
+    sendState(room);
+  }
+}, 50);
+
+const PORT = process.env.PORT || 3000;
+server.listen(PORT, "0.0.0.0", () => {
+  console.log("Shadow Arena running on port " + PORT);
+});
