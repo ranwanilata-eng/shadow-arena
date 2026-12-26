@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>SHADOW ARENA</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;600;800;900&family=Inter:wght@400;600;800&display=swap');
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#08090f;color:#fff;font-family:Inter,Arial}
+#game{position:fixed;inset:0}canvas{display:block}
+.overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse at 50% 35%,#25243a99,#05060beF);z-index:5;padding:18px}
+.panel{width:min(520px,100%);padding:30px;border:1px solid #8b6b9b88;background:linear-gradient(145deg,#171725f2,#090a12f5);box-shadow:0 20px 80px #000b;border-radius:18px;text-align:center}
+.logo{font:900 clamp(34px,8vw,58px) Orbitron,sans-serif;letter-spacing:3px;color:#f2eaff;text-shadow:0 0 24px #b34cff}
+.sub{color:#b7b2c7;letter-spacing:3px;font-size:11px;margin:8px 0 24px}
+button,input{font:600 14px Inter;border-radius:9px;border:1px solid #665477;background:#211d30;color:#fff;padding:13px 16px}
+button{cursor:pointer;transition:.15s}button:hover{background:#49305d;transform:translateY(-1px)}
+.primary{background:linear-gradient(90deg,#7d2db2,#c13d70);border:0;width:100%;font:800 14px Orbitron;margin:8px 0}
+input{width:100%;text-align:center;text-transform:uppercase;letter-spacing:4px;margin:10px 0}
+.row{display:flex;gap:10px}.row>*{flex:1}.hint{font-size:12px;color:#aaa5b8;line-height:1.6;margin-top:18px}
+#hud{position:fixed;top:16px;left:0;right:0;z-index:2;display:none;padding:0 3vw;pointer-events:none}
+.bars{display:flex;align-items:center;gap:16px}.fighter{flex:1}.name{font:800 12px Orbitron;letter-spacing:2px;margin-bottom:7px}.bar{height:15px;background:#291b2b;border:1px solid #a78aab;border-radius:20px;overflow:hidden}.fill{height:100%;width:100%;background:linear-gradient(90deg,#9b35dc,#f15b82);transition:width .2s}
+#p2fill{background:linear-gradient(90deg,#e88d36,#ffe08b)}#timer{font:900 26px Orbitron;color:#fff;text-shadow:0 0 14px #b54aff}
+#roomTag{position:fixed;top:82px;left:0;right:0;text-align:center;z-index:2;font:600 11px Orbitron;letter-spacing:2px;color:#d7c9e7;pointer-events:none}
+#message{position:fixed;top:40%;left:0;right:0;text-align:center;z-index:3;font:900 clamp(26px,7vw,54px) Orbitron;color:#fff;text-shadow:0 0 22px #cf52ff;pointer-events:none}
+#controls{position:fixed;bottom:14px;left:0;right:0;display:none;justify-content:space-between;padding:0 14px;z-index:4;pointer-events:none}
+.pad,.actions{display:flex;gap:8px;pointer-events:auto}.ctrl{min-width:54px;min-height:52px;border-radius:14px;background:#171525bb;border:1px solid #b28acb88;backdrop-filter:blur(6px);font:800 12px Orbitron;touch-action:none}
+.ctrl.attack{background:#62204fdd}.ctrl.special{background:#6b2b92dd}
+#status{position:fixed;bottom:8px;left:0;right:0;text-align:center;font-size:10px;color:#aaa;z-index:2;pointer-events:none}
+@media(max-width:600px){#hud{top:10px}.bars{gap:8px}.name{font-size:9px}.bar{height:12px}#timer{font-size:20px}.ctrl{min-width:48px;min-height:48px;font-size:10px}.panel{padding:23px 18px}}
+</style>
+</head>
+<body>
+<div id="game"></div>
+<div id="hud"><div class="bars">
+ <div class="fighter"><div class="name">PLAYER 1 · WRAITH</div><div class="bar"><div class="fill" id="p1fill"></div></div></div>
+ <div id="timer">90</div>
+ <div class="fighter" style="text-align:right"><div class="name">PLAYER 2 · RONIN</div><div class="bar"><div class="fill" id="p2fill"></div></div></div>
+</div></div>
+<div id="roomTag"></div><div id="message"></div>
+<div id="controls">
+ <div class="pad"><button class="ctrl" data-move="-1">◀</button><button class="ctrl" data-move="1">▶</button></div>
+ <div class="actions"><button class="ctrl" data-action="block">BLOCK</button><button class="ctrl attack" data-action="punch">PUNCH</button><button class="ctrl attack" data-action="kick">KICK</button><button class="ctrl special" data-action="special">POWER</button></div>
+</div>
+<div id="status">WASD / ARROWS MOVE · J PUNCH · K KICK · L POWER · SHIFT BLOCK</div>
+<div class="overlay" id="menu"><div class="panel">
+ <div class="logo">SHADOW<br>ARENA</div><div class="sub">ONLINE 1v1 COMBAT</div>
+ <button class="primary" id="create">CREATE PRIVATE ROOM</button>
+ <div style="color:#aaa;font-size:11px;margin:10px">— OR JOIN A FRIEND —</div>
+ <input id="code" maxlength="6" placeholder="ROOM CODE">
+ <button class="primary" id="join">JOIN ROOM</button>
+ <div class="hint">Two fighters enter. One leaves victorious.<br>Works on desktop, tablet and mobile browsers.</div>
+ <div id="error" style="color:#ff8eae;font-size:12px;margin-top:12px"></div>
+ </div></div>
+<script src="/socket.io/socket.io.js"></script>
+<script type="module">
+import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
+const socket=io();
+const game=document.querySelector("#game"), menu=document.querySelector("#menu"), error=document.querySelector("#error");
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x080912);scene.fog=new THREE.Fog(0x080912,12,28);
+const camera=new THREE.PerspectiveCamera(42,innerWidth/innerHeight,.1,100);camera.position.set(0,5.2,12.5);camera.lookAt(0,1.3,0);
+const renderer=new THREE.WebGLRenderer({antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.setSize(innerWidth,innerHeight);renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;game.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0x9ca9ff,0x17101d,2));
+const key=new THREE.DirectionalLight(0xffd7bd,3);key.position.set(-4,8,5);key.castShadow=true;scene.add(key);
+const rim=new THREE.PointLight(0x9d3bff,30,18);rim.position.set(0,4,-4);scene.add(rim);
+const floor=new THREE.Mesh(new THREE.CylinderGeometry(6.2,6.2,.35,64),new THREE.MeshStandardMaterial({color:0x171522,metalness:.65,roughness:.45}));floor.position.y=-.22;floor.receiveShadow=true;scene.add(floor);
+const ring=new THREE.Mesh(new THREE.TorusGeometry(5.7,.045,8,100),new THREE.MeshBasicMaterial({color:0x9c42d8}));ring.rotation.x=Math.PI/2;ring.position.y=-.025;scene.add(ring);
+for(let i=0;i<12;i++){let a=i/12*Math.PI*2;let pillar=new THREE.Mesh(new THREE.CylinderGeometry(.16,.24,4.2,8),new THREE.MeshStandardMaterial({color:0x252036,metalness:.6,roughness:.35}));pillar.position.set(Math.cos(a)*6,1.9,Math.sin(a)*6);scene.add(pillar)}
+function mat(color,metal=0,rough=.5){return new THREE.MeshStandardMaterial({color,metalness:metal,roughness:rough})}
+function fighter(color,accent){
+ const g=new THREE.Group();const body=mat(color,.35,.35), trim=mat(accent,.5,.25), skin=mat(0xc58d72);
+ const torso=new THREE.Mesh(new THREE.CapsuleGeometry(.42,.72,5,10),body);torso.position.y=1.55;torso.castShadow=true;g.add(torso);
+ const head=new THREE.Mesh(new THREE.SphereGeometry(.29,16,12),skin);head.position.y=2.35;head.castShadow=true;g.add(head);
+ const mask=new THREE.Mesh(new THREE.BoxGeometry(.48,.13,.12),trim);mask.position.set(0,2.37,.25);g.add(mask);
+ const belt=new THREE.Mesh(new THREE.TorusGeometry(.34,.08,8,20),trim);belt.rotation.x=Math.PI/2;belt.position.y=1.2;g.add(belt);
+ const limbs=[];
+ for(const side of [-1,1]){
+  const arm=new THREE.Mesh(new THREE.CapsuleGeometry(.13,.55,4,8),body);arm.position.set(side*.55,1.62,.05);arm.rotation.z=side*.25;arm.castShadow=true;g.add(arm);limbs.push(arm);
+  const glove=new THREE.Mesh(new THREE.SphereGeometry(.17,12,8),trim);glove.position.set(side*.62,1.28,.08);g.add(glove);limbs.push(glove);
+  const leg=new THREE.Mesh(new THREE.CapsuleGeometry(.17,.58,4,8),body);leg.position.set(side*.22,.55,0);leg.castShadow=true;g.add(leg);limbs.push(leg);
+  const boot=new THREE.Mesh(new THREE.BoxGeometry(.32,.18,.48),trim);boot.position.set(side*.22,.17,.12);g.add(boot);
+ }
+ const aura=new THREE.PointLight(accent,0,3);aura.position.y=1.5;g.add(aura);
+ scene.add(g);return {g,limbs,aura,baseY:0};
+}
+const fighters=[fighter(0x25243b,0xb64cff),fighter(0x30333c,0xffa13d)];
+fighters[0].g.position.x=-2.2;fighters[1].g.position.x=2.2;fighters[0].g.rotation.y=Math.PI/2;fighters[1].g.rotation.y=-Math.PI/2;
+let slot=-1,roomCode="",roomState=null,active=false,block=false,move=0,lastAttack=0,matchStart=0,localHp=100,remoteHp=100;
+const keys={};
+function say(t){document.querySelector("#message").textContent=t; if(t)setTimeout(()=>{if(document.querySelector("#message").textContent===t)document.querySelector("#message").textContent=""},1700)}
+function sendInput(extra={}){if(active)socket.emit("input",{move,...extra})}
+document.querySelector("#create").onclick=()=>socket.emit("createRoom");
+document.querySelector("#join").onclick=()=>socket.emit("joinRoom",document.querySelector("#code").value);
+socket.on("joined",d=>{slot=d.slot;roomCode=d.code;document.querySelector("#roomTag").textContent="ROOM "+roomCode+" · SHARE THIS CODE";menu.style.display="none";document.querySelector("#hud").style.display="block";document.querySelector("#controls").style.display="flex";say(slot===0?"ROOM CREATED · WAITING FOR OPPONENT":"YOU JOINED · GET READY")});
+socket.on("errorMessage",m=>error.textContent=m);
+socket.on("notice",m=>say(m));
+socket.on("state",s=>{
+ roomState=s;
+ const p=s.players.find(x=>x.slot===0),q=s.players.find(x=>x.slot===1);
+ if(p){fighters[0].g.position.x=THREE.MathUtils.lerp(fighters[0].g.position.x,p.x,.5);document.querySelector("#p1fill").style.width=p.hp+"%";fighters[0].aura.intensity=p.attacking?8:0;fighters[0].limbs[0].rotation.z=p.attacking?-.9:0}
+ if(q){fighters[1].g.position.x=THREE.MathUtils.lerp(fighters[1].g.position.x,q.x,.5);document.querySelector("#p2fill").style.width=q.hp+"%";fighters[1].aura.intensity=q.attacking?8:0;fighters[1].limbs[0].rotation.z=q.attacking?.9:0}
+ active=s.status==="fighting"&&!s.winner;
+ if(s.status==="waiting")say("WAITING FOR PLAYER 2");
+ if(s.status==="fighting"&&!matchStart){matchStart=Date.now();say("FIGHT!")}
+ if(s.winner){active=false;const i=s.players.find(p=>p.id===s.winner);say(i&&i.slot===slot?"VICTORY!":"DEFEATED");}
+});
+function attack(type){if(!active||Date.now()-lastAttack<480)return;lastAttack=Date.now();sendInput({attack:type});sound(type)}
+function sound(type){try{const C=window.AudioContext||window.webkitAudioContext;if(!C)return;const c=new C(),o=c.createOscillator(),g=c.createGain();o.connect(g);g.connect(c.destination);o.type="sawtooth";o.frequency.setValueAtTime(type==="special"?130:type==="kick"?90:180,c.currentTime);o.frequency.exponentialRampToValueAtTime(42,c.currentTime+.16);g.gain.setValueAtTime(.12,c.currentTime);g.gain.exponentialRampToValueAtTime(.001,c.currentTime+.18);o.start();o.stop(c.currentTime+.19)}catch{}}
+addEventListener("keydown",e=>{keys[e.code]=true;if(["Space","ArrowLeft","ArrowRight"].includes(e.code))e.preventDefault();if(e.repeat)return;if(e.code==="KeyJ")attack("punch");if(e.code==="KeyK")attack("kick");if(e.code==="KeyL")attack("special");if(e.code==="ShiftLeft"||e.code==="ShiftRight"){block=true;sendInput({block:true})}});
+addEventListener("keyup",e=>{keys[e.code]=false;if(e.code==="ShiftLeft"||e.code==="ShiftRight"){block=false;sendInput({block:false})}});
+document.querySelectorAll("[data-move]").forEach(b=>{const v=Number(b.dataset.move);b.addEventListener("pointerdown",e=>{e.preventDefault();move=v;sendInput()});["pointerup","pointercancel","pointerleave"].forEach(ev=>b.addEventListener(ev,()=>{move=0;sendInput()}))});
+document.querySelectorAll("[data-action]").forEach(b=>{const a=b.dataset.action;b.addEventListener("pointerdown",e=>{e.preventDefault();if(a==="block")sendInput({block:true});else attack(a)});if(a==="block")["pointerup","pointercancel","pointerleave"].forEach(ev=>b.addEventListener(ev,()=>sendInput({block:false})))});
+let last=0;
+function animate(t){requestAnimationFrame(animate);const dt=Math.min((t-last)/1000,.05);last=t;
+ if(active){let v=0;if(keys.KeyA||keys.ArrowLeft)v-=1;if(keys.KeyD||keys.ArrowRight)v+=1;if(move)v=move;if(v)sendInput({move:v});if(keys.ShiftLeft||keys.ShiftRight)sendInput({block:true});}
+ fighters.forEach((f,i)=>{const attacking=f.aura.intensity>0;f.g.position.y=Math.sin(t*.004+i)*.025;f.g.rotation.y=i===0?Math.PI/2:-Math.PI/2;f.limbs.forEach((l,j)=>{if(j%3===2)l.rotation.x=Math.sin(t*.006+i+j)*.04});});
+ if(matchStart&&active){const remain=Math.max(0,90-Math.floor((Date.now()-matchStart)/1000));document.querySelector("#timer").textContent=remain;if(!remain){active=false;say("TIME UP");}}
+ renderer.render(scene,camera)}
+requestAnimationFrame(animate);
+addEventListener("resize",()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+</script>
+</body></html>
