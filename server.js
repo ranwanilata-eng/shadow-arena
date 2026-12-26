@@ -1,5 +1,5 @@
 const http=require('http'),fs=require('fs'),path=require('path'),{WebSocketServer,WebSocket}=require('ws'),crypto=require('crypto');
-const server=http.createServer((req,res)=>{if(req.url.split('?')[0]!=='/'){res.writeHead(404);return res.end('Not found')}res.setHeader('Content-Type','text/html');fs.createReadStream(path.join(__dirname,'index.html')).pipe(res)});
+const server=http.createServer((req,res)=>{if(req.url.split('?')[0]!=='/'){res.writeHead(404);return res.end('Not found')}res.setHeader('Content-Type','text/html');fs.createReadStream(path.join(__dirname,'public','index.html')).pipe(res)});
 const wss=new WebSocketServer({server,maxPayload:2048});const rooms=new Map();
 function send(ws,data){if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify(data))}
 function leave(ws){let r=rooms.get(ws.room);if(!r)return;let i=r.players.indexOf(ws);if(i>=0){r.players[i]=null;r.ready=false;for(let p of r.players)if(p)send(p,{type:'waiting'});}if(!r.players.some(Boolean))rooms.delete(ws.room);ws.room=null;}
